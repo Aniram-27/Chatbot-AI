@@ -1,0 +1,5 @@
+fastapi
+uvicorn[standard]
+# choose your embedding + vector libs, e.g.:
+# sentence-transformers
+# chromadb   (or pgvector + psycopg, or faiss-cpu)
