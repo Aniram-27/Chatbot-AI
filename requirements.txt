@@ -1,5 +1,17 @@
+# Framework ligero para crear la API REST y servir la página web
 fastapi
+
+# Servidor ASGI necesario para ejecutar aplicaciones de FastAPI en local y en producción
 uvicorn[standard]
-# choose your embedding + vector libs, e.g.:
-# sentence-transformers
-# chromadb   (or pgvector + psycopg, or faiss-cpu)
+
+# Base de datos vectorial local que guarda los embeddings y permite búsqueda semántica
+chromadb
+
+# Librería para abrir archivos PDF y extraer su texto página por página
+pypdf
+
+# Permite leer variables secretas (como tu API key) desde un archivo .env
+python-dotenv
+
+# Librería para hacer peticiones HTTP externas (la usaremos para llamar a la API de Groq)
+requests
