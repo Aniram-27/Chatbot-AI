@@ -1,111 +1,144 @@
-"""Milestone 1: load documents and split them into overlapping chunks."""
+"""Milestone 1 & 2: load documents, split into chunks, generate embeddings and store in ChromaDB."""
 
 from pathlib import Path  # Maneja rutas de carpetas y archivos de forma segura en Windows
 from pypdf import PdfReader  # Librería para abrir archivos PDF y extraer su texto
+import chromadb  #  Librería de la base de datos vectorial
 
-# Carpeta donde guardas tus documentos (si prefieres llamarla "docs", cambia "data" por "docs")
-DATA_DIR = Path("data")
+# --- CONFIGURACIÓN GENERAL ---
+DATA_DIR = Path("data")  
+CHROMA_PATH = "./chroma_db"  
+COLLECTION_NAME = "documents"  
 
 
 def chunk_text(text: str, size: int = 500, overlap: int = 50) -> list[str]:
     """
-    Divide un texto en fragmentos (chunks) de 'size' palabras con un solapamiento de 'overlap' palabras.
-    - size=500 palabras equivale aproximadamente a ~650 tokens.
-    - overlap=50 repite las últimas 50 palabras en el siguiente bloque para no cortar ideas a medias.
+    (Hito 1) Divide un texto en fragmentos (chunks) de 'size' palabras con solapamiento.
     """
-    # Separa el texto en una lista de palabras (también limpia espacios y saltos de línea sobrantes)
     words = text.split()
     chunks, i = [], 0
 
-    # Si el texto está vacío, devuelve una lista vacía directamente
     if not words:
         return chunks
 
     while i < len(words):
-        # Une desde la palabra 'i' hasta 'i + size' formando un bloque de texto
         chunks.append(" ".join(words[i:i + size]))
-
-        # CAMBIO: Si con este bloque ya cubrimos hasta la última palabra, salimos del bucle
-        # (esto evita crear un último chunk duplicado y diminuto)
         if i + size >= len(words):
             break
-
-        # Avanza el índice restando el overlap para mantener continuidad entre bloques
         i += size - overlap
 
     return chunks
 
 
 def extract_text_from_file(file_path: Path) -> list[tuple[int, str]]:
-    """
-    NUEVA FUNCIÓN: Resuelve el '# TODO' para soportar .pdf, .md y .txt.
-    Devuelve una lista de tuplas (numero_de_pagina, texto) para poder citar la página exacta en el Hito 6.
-    """
-    suffix = file_path.suffix.lower()  # Obtiene la extensión en minúsculas (ej: ".pdf")
+   
+    suffix = file_path.suffix.lower()
 
-    # Caso 1: Archivo PDF -> extrae el texto página por página
     if suffix == ".pdf":
-        reader = PdfReader(str(file_path))  # Abre el PDF
+        reader = PdfReader(str(file_path))
         pages = []
         for page_num, page in enumerate(reader.pages, start=1):
-            text = page.extract_text() or ""  # Extrae texto; si la página es solo una imagen, devuelve ""
-            if text.strip():  # Solo guarda la página si realmente contiene texto
+            text = page.extract_text() or ""
+            if text.strip():
                 pages.append((page_num, text))
         return pages
 
-    # Caso 2: Archivo Markdown (.md) o texto plano (.txt) -> lee todo el archivo como página 1
     if suffix in {".txt", ".md"}:
         text = file_path.read_text(encoding="utf-8", errors="ignore")
         if text.strip():
             return [(1, text)]
 
-    # Si hay otro tipo de archivo (ej. una imagen .png), lo ignora devolviendo lista vacía
     return []
 
 
 def load_docs(folder: Path = DATA_DIR) -> list[dict]:
-    """
-    CAMBIO: Ahora apunta a DATA_DIR ("data") y recorre todos los archivos .txt, .md y .pdf
-    (incluso dentro de subcarpetas) devolviendo cada chunk con su fuente y página.
-    """
+    
     folder_path = Path(folder)
 
-    # Comprueba que la carpeta exista para mostrar un mensaje claro si falta crearla
     if not folder_path.exists():
         raise FileNotFoundError(
-            f"La carpeta '{folder_path}' no existe. Créala con 'mkdir {folder_path}' y mete dentro algún .pdf, .md o .txt."
+            f"La carpeta '{folder_path}' no existe. Créala con 'mkdir {folder_path}'."
         )
 
-    out = []  # Lista final donde se guardarán todos los chunks
+    files = [p for p in folder_path.rglob("*") if p.is_file()]
+    print(f"Archivos encontrados en '{folder_path}': {[f.name for f in files]}")
 
-    # rglob("*") recorre todos los archivos dentro de la carpeta y subcarpetas
-    for p in folder_path.rglob("*"):
-        # Ignora si 'p' es una carpeta en lugar de un archivo
-        if not p.is_file():
-            continue
+    out = []
 
-        # Extrae el texto según sea .pdf, .md o .txt
+    for p in files:
         pages = extract_text_from_file(p)
 
-        # Para cada página extraída, la trocea en chunks y guarda sus metadatos
+        if not pages and p.suffix.lower() in {".pdf", ".txt", ".md"}:
+            print(f"Aviso: '{p.name}' no contiene texto extraíble.")
+
         for page_num, page_text in pages:
             for j, c in enumerate(chunk_text(page_text)):
                 out.append({
-                    "source": f"{p.name} (p.{page_num})#{j}",  # Etiqueta legible de origen (archivo, página y chunk)
-                    "file": p.name,                            # Nombre limpio del archivo (útil para el Hito 2 y 6)
-                    "page": page_num,                          # Número de página (útil para citar fuentes)
+                    "source": f"{p.name} (p.{page_num})#{j}",  # Etiqueta única de origen
+                    "file": p.name,                            # Nombre del archivo
+                    "page": page_num,                          # Número de página
                     "text": c,                                 # Texto del fragmento
                 })
 
     return out
 
 
-# Se ejecuta únicamente cuando corres 'python ingest.py' en la terminal
-if __name__ == "__main__":
-    docs = load_docs()  # Ejecuta la ingesta sobre DATA_DIR ("data")
-    print(f"{len(docs)} chunks generados en total.\n")
 
-    # Muestra una vista previa de los 2 primeros chunks para comprobar visualmente que lee bien
-    for item in docs[:2]:
-        print(f"--- {item['source']} ---")
-        print(f"{item['text'][:250]}...\n")
+def store_in_vector_db(docs: list[dict]) -> None:
+    
+    
+    if not docs:
+        print("No hay chunks para guardar. Añade documentos con texto en 'data/' primero.")
+        return
+
+    # 1. Inicializa el cliente de ChromaDB en modo persistente (guarda los datos en el disco duro)
+    client = chromadb.PersistentClient(path=CHROMA_PATH)
+
+    # 2. Si ya existía una colección de una ejecución anterior, la borramos para empezar limpio
+    #    y evitar que se dupliquen los fragmentos cada vez que ejecutes 'python ingest.py'
+    try:
+        client.delete_collection(name=COLLECTION_NAME)
+    except Exception:
+        pass  # Si es la primera vez que se ejecuta, no existirá nada que borrar
+
+    # 3. Crea la colección nueva donde viviran nuestros vectores
+    collection = client.create_collection(name=COLLECTION_NAME)
+
+    # 4. Prepara las 3 listas paralelas que exige ChromaDB para guardar la información:
+    #    - texts: el texto de cada chunk (Chroma lo usará para calcular el embedding)
+    #    - metadatas: datos extra de cada chunk (archivo y página) para poder citar fuentes luego
+    #    - ids: un identificador de texto único para cada fragmento
+    texts = [doc["text"] for doc in docs]
+    metadatas = [
+        {
+            "source": doc["source"],
+            "file": doc["file"],
+            "page": doc["page"],
+        }
+        for doc in docs
+    ]
+    ids = [f"id_{idx}_{doc['source']}" for idx, doc in enumerate(docs)]
+
+    print("Generando embeddings y guardando en ChromaDB (la primera vez puede tardar unos segundos)...")
+
+    # 5. Inserta los datos en la colección:
+    #    Internamente, ChromaDB pasa cada texto de 'documents' por su modelo de embeddings
+    #    y guarda el vector numérico resultante asociado a su texto, metadatos e ID.
+    collection.add(
+        documents=texts,
+        metadatas=metadatas,
+        ids=ids,
+    )
+
+    # 6. Verificación: consulta cuántos registros quedaron guardados en la base de datos
+    total_saved = collection.count()
+    print(f"¡Listo! Se han guardado {total_saved} vectores en '{CHROMA_PATH}' (colección '{COLLECTION_NAME}').")
+
+
+
+if __name__ == "__main__":
+    #  Leer documentos y dividirlos en chunks
+    chunks = load_docs()
+    print(f"{len(chunks)} chunks generados en total.\n")
+
+    # Convertir esos chunks en embeddings y almacenarlos en ChromaDB
+    store_in_vector_db(chunks)
